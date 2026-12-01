@@ -1,6 +1,10 @@
 # Owner: Fhil
 import json
 import random
+import secrets
+import string
+import time
+from collections import defaultdict, deque
 
 from flask import Blueprint, jsonify, request, session
 
@@ -18,6 +22,14 @@ MAX_MY_QUIZZES = 20
 MAX_QUESTIONS_PER_MY_QUIZ = 50
 MAX_TITLE_LEN = 100
 DEFAULT_EXPLANATION = 'No explanation added.'
+
+# Invite codes: 6 chars A-Z0-9, unique (enforced by idx_topics_join_code).
+JOIN_CODE_ALPHABET = string.ascii_uppercase + string.digits
+JOIN_CODE_LEN = 6
+# Simple per-user rate limit on join attempts: max JOIN_LIMIT attempts per JOIN_WINDOW seconds.
+JOIN_LIMIT = 10
+JOIN_WINDOW_SECONDS = 60
+_join_attempts: dict[int, deque[float]] = defaultdict(deque)
 
 # Responses follow the frontend contract: {"success": true, "data": ...} with camelCase field names.
 # Request bodies use camelCase too (snake_case is still accepted).
@@ -121,11 +133,15 @@ def admin_view(row) -> dict:
 
 # ---------- Student endpoints ----------
 @bp.get('/api/topics/<int:topic_id>/questions')
-@login_required
 def questions(topic_id: int):
     """Up to 20 random questions from the topic. answerIndex and explanation are never included."""
     db = get_db()
-    if not topic_visible_to(db, topic_id, session['user_id']):
+    user_id = session.get('user_id')
+    if user_id is None:
+        topic = db.execute('SELECT id FROM topics WHERE id = ? AND is_public = 1 AND owner_id IS NULL', (topic_id,)).fetchone()
+    else:
+        topic = get_visible_topic(db, topic_id, user_id)
+    if topic is None:
         return error('Topic not found', 404)
     rows = db.execute(
         'SELECT id, topic_id, text, options FROM questions WHERE topic_id = ? ORDER BY RANDOM() LIMIT ?',
@@ -134,40 +150,56 @@ def questions(topic_id: int):
 
 
 @bp.get('/api/quiz/mixed/questions')
-@login_required
 def mixed_questions():
     """A 20-question quiz drawn from every public topic."""
     return ok(student_view(pick_mixed(get_db(), QUIZ_SIZE)))
 
 
 @bp.post('/api/quiz/submit')
-@login_required
 def submit():
     """Body for a topic quiz: {"topicId": 1, "answers": [{"questionId": 3, "answerIndex": 0}, ...]}
     Body for the mixed quiz: {"mixed": true, "answers": [...]}
+    Body for an invited quiz: {"joinCode": "AB12CD", "answers": [...]} — always 0 points for non-owners.
     """
     body = request.get_json(silent=True) or {}
     mixed = body.get('mixed') is True
+    join_code = normalize_join_code(body.get('joinCode'))
     topic_id, answers = pick(body, 'topicId'), body.get('answers')
-    if not isinstance(answers, list) or not answers or (not mixed and not is_int(topic_id)):
-        return error('A non-empty answers list and either topicId or mixed=true are required', 400)
+    if not isinstance(answers, list) or not answers or (not mixed and not is_int(topic_id) and join_code is None):
+        return error('A non-empty answers list and topicId, mixed=true, or joinCode are required', 400)
     if len(answers) > QUIZ_SIZE:
         return error(f'A quiz has at most {QUIZ_SIZE} questions', 400)
 
-    user_id = session['user_id']
+    user_id = session.get('user_id')
     db = get_db()
-    earns_points = True
+    earns_points = user_id is not None
+    invited = False
     if mixed:
         bank_rows = db.execute(
             'SELECT q.id, q.options, q.answer_index, q.explanation FROM questions q '
             'JOIN topics t ON t.id = q.topic_id WHERE t.is_public = 1').fetchall()
+    elif join_code is not None:
+        # Invited play: grade against the shared quiz. Non-owners never earn points.
+        topic = db.execute(
+            'SELECT id, title, owner_id FROM topics WHERE join_code = ?', (join_code,)).fetchone()
+        if topic is None:
+            return error('Invalid join code', 404)
+        invited = True
+        # Invited play never awards points to anyone (including the owner) — practice only.
+        earns_points = False
+        bank_rows = db.execute(
+            'SELECT id, options, answer_index, explanation FROM questions WHERE topic_id = ?',
+            (topic['id'],)).fetchall()
     else:
-        topic = get_visible_topic(db, topic_id, user_id)
+        topic = get_visible_topic(db, topic_id, user_id) if user_id is not None else db.execute(
+            'SELECT id, title, is_public, owner_id FROM topics WHERE id = ? AND is_public = 1 AND owner_id IS NULL',
+            (topic_id,),
+        ).fetchone()
         if topic is None:
             return error('Topic not found', 404)
         # Quizzes a student wrote themselves (owner_id set) are practice only. Otherwise a student could
         # write easy questions for themselves and farm points.
-        earns_points = topic['owner_id'] is None
+        earns_points = earns_points and topic['owner_id'] is None
         bank_rows = db.execute(
             'SELECT id, options, answer_index, explanation FROM questions WHERE topic_id = ?', (topic_id,)).fetchall()
     bank = {r['id']: r for r in bank_rows}
@@ -192,7 +224,7 @@ def submit():
         q = bank[qid]
         correct = idx == q['answer_index']
         points = 0
-        if correct and earns_points:
+        if correct and earns_points and user_id is not None:
             # A question only pays out once per student, so replaying a quiz can't farm points.
             # The UNIQUE(user_id, question_id) constraint makes this safe even under double submits.
             inserted = db.execute(
@@ -205,14 +237,15 @@ def submit():
             'correctIndex': q['answer_index'], 'explanation': q['explanation'],
         })
 
-    total_points = add_points(user_id, earned)  # also commits the quiz_awards rows above
+    total_points = add_points(user_id, earned) if user_id is not None else 0  # commits quiz_awards too
     return ok({
         'results': results,
         'correctCount': sum(r['correct'] for r in results),
         'totalQuestions': len(results),
         'pointsEarned': earned,
         'totalPoints': total_points,
-        'pointsEnabled': earns_points,  # False for a student's own quiz: practice only
+        'pointsEnabled': earns_points,  # False for student-made and invited quizzes: practice only
+        'invited': invited,
     })
 
 
@@ -224,10 +257,11 @@ def leaderboard():
     Score = POINTS_PER_CORRECT for every different official question a student has answered correctly
     (the quiz_awards rows). Canteen spending does not lower it, and replays cannot raise it.
     Ties: equal scores share a rank (1, 2, 2, 4), listed by who reached the score first.
-    Only the username is shown. Admin accounts are left out.
+    Only the display name is shown. Email addresses and admin accounts are left out.
     """
     rows = get_db().execute(
-        'SELECT u.id, u.username, COUNT(*) AS answered, MAX(a.created_at) AS reached_at '
+        "SELECT u.id, COALESCE(NULLIF(u.display_name, ''), u.username) AS username, "
+        'COUNT(*) AS answered, MAX(a.created_at) AS reached_at '
         'FROM quiz_awards a JOIN users u ON u.id = a.user_id '
         "WHERE u.role = 'student' "
         'GROUP BY u.id ORDER BY answered DESC, reached_at ASC, u.id ASC').fetchall()
@@ -347,13 +381,48 @@ def clean_title(value) -> str | None:
     return value.strip()
 
 
+def generate_join_code(db) -> str:
+    """A fresh 6-char A-Z0-9 code that is not already in use."""
+    for _ in range(50):
+        code = ''.join(secrets.choice(JOIN_CODE_ALPHABET) for _ in range(JOIN_CODE_LEN))
+        if db.execute('SELECT 1 FROM topics WHERE join_code = ?', (code,)).fetchone() is None:
+            return code
+    raise RuntimeError('Could not allocate a unique join code')
+
+
+def join_allowed(user_id: int) -> bool:
+    """True when this user may attempt another join (sliding window)."""
+    now = time.time()
+    window = _join_attempts[user_id]
+    while window and now - window[0] > JOIN_WINDOW_SECONDS:
+        window.popleft()
+    if len(window) >= JOIN_LIMIT:
+        return False
+    window.append(now)
+    return True
+
+
+def normalize_join_code(raw) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    code = raw.strip().upper()
+    if len(code) != JOIN_CODE_LEN or any(c not in JOIN_CODE_ALPHABET for c in code):
+        return None
+    return code
+
+
 @bp.get('/api/my/quizzes')
 @login_required
 def my_quizzes():
     rows = get_db().execute(
-        'SELECT t.id, t.title, (SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id) AS question_count '
+        'SELECT t.id, t.title, t.join_code, '
+        '(SELECT COUNT(*) FROM questions q WHERE q.topic_id = t.id) AS question_count '
         'FROM topics t WHERE t.owner_id = ? ORDER BY t.id', (session['user_id'],)).fetchall()
-    return ok([{'id': r['id'], 'title': r['title'], 'questionCount': r['question_count']} for r in rows])
+    return ok([
+        {'id': r['id'], 'title': r['title'], 'questionCount': r['question_count'],
+         'joinCode': r['join_code']}
+        for r in rows
+    ])
 
 
 @bp.post('/api/my/quizzes')
@@ -370,7 +439,7 @@ def create_my_quiz():
         return error(f'You can have at most {MAX_MY_QUIZZES} quizzes', 409)
     cur = db.execute('INSERT INTO topics (title, owner_id, is_public) VALUES (?, ?, 0)', (title, user_id))
     db.commit()
-    return ok({'id': cur.lastrowid, 'title': title, 'questionCount': 0}, 201)
+    return ok({'id': cur.lastrowid, 'title': title, 'questionCount': 0, 'joinCode': None}, 201)
 
 
 @bp.put('/api/my/quizzes/<int:quiz_id>')
@@ -474,3 +543,57 @@ def delete_my_question(question_id: int):
     db.execute('DELETE FROM questions WHERE id = ?', (question_id,))
     db.commit()
     return ok(message='Question deleted')
+
+
+# ---------- Invite codes (share / join) ----------
+@bp.post('/api/my/quizzes/<int:quiz_id>/share')
+@login_required
+def share_my_quiz(quiz_id: int):
+    """Create (or return) the 6-char join code for this quiz."""
+    db = get_db()
+    if own_topic(db, quiz_id, session['user_id']) is None:
+        return error('Quiz not found', 404)
+    row = db.execute('SELECT join_code FROM topics WHERE id = ?', (quiz_id,)).fetchone()
+    code = row['join_code'] if row else None
+    if not code:
+        code = generate_join_code(db)
+        db.execute('UPDATE topics SET join_code = ? WHERE id = ?', (code, quiz_id))
+        db.commit()
+    return ok({'quizId': quiz_id, 'joinCode': code})
+
+
+@bp.delete('/api/my/quizzes/<int:quiz_id>/share')
+@login_required
+def unshare_my_quiz(quiz_id: int):
+    """Remove the join code so the invite stops working."""
+    db = get_db()
+    if own_topic(db, quiz_id, session['user_id']) is None:
+        return error('Quiz not found', 404)
+    db.execute('UPDATE topics SET join_code = NULL WHERE id = ?', (quiz_id,))
+    db.commit()
+    return ok(message='Share link removed')
+
+
+@bp.get('/api/quiz/join/<code>')
+@login_required
+def join_quiz(code: str):
+    """Questions for an invited quiz. Never includes answerIndex or explanation. Login required."""
+    user_id = session['user_id']
+    if not join_allowed(user_id):
+        return error('Too many join attempts. Try again in a minute.', 429)
+    normalized = normalize_join_code(code)
+    if normalized is None:
+        return error('Invalid join code', 404)
+    db = get_db()
+    topic = db.execute(
+        'SELECT id, title, owner_id FROM topics WHERE join_code = ?', (normalized,)).fetchone()
+    if topic is None:
+        return error('Invalid join code', 404)
+    rows = db.execute(
+        'SELECT id, topic_id, text, options FROM questions WHERE topic_id = ? ORDER BY id',
+        (topic['id'],)).fetchall()
+    return ok({
+        'quiz': {'id': topic['id'], 'title': topic['title'], 'joinCode': normalized},
+        'questions': student_view(rows),
+        'pointsEnabled': False,
+    })

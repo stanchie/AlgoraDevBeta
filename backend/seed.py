@@ -1,10 +1,9 @@
 import json
-import os
 from pathlib import Path
 
 from werkzeug.security import generate_password_hash
 
-from .app import app
+from .app import admin_password, app
 from .db import get_db
 from .routes.question_bank import QUESTION_BANK
 
@@ -133,13 +132,15 @@ def seed_items(db) -> None:
 
 
 def seed_database() -> None:
+    # Fail fast in production: no password, no writes.
+    password = admin_password()
     seed = load_lesson_seed()
     check_bridge(seed)
     with app.app_context():
         db = get_db()
         db.execute(
             'INSERT OR IGNORE INTO users (username, password_hash, role) VALUES (?, ?, ?)',
-            ('admin', generate_password_hash(os.environ.get('ADMIN_PASSWORD', 'admin-dev-password')), 'admin'),
+            ('admin', generate_password_hash(password), 'admin'),
         )
         # An earlier version of this seed called the topic 'Searching'. Rename it instead of
         # creating a second one; seed_topics then adopts the renamed row by title.

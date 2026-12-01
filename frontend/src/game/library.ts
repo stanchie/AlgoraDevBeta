@@ -145,26 +145,28 @@ export class LibraryScene extends WalkableScene {
       ctx.restore();
     }
     for (const zone of libraryRoom.zones) {
-      if (zone.id !== 'door-classroom' && zone.id !== 'door-canteen') continue;
+      if (!zone.id.startsWith('door-')) continue;
       const { x, y, w, h, label } = zone;
+      const knob = zone.id === 'door-quiz' ? '#3375cb' : '#826018';
+      const frame = zone.id === 'door-quiz' ? '#2865b2' : '#435c72';
       ctx.save();
-      ctx.fillStyle = '#435c72';
+      ctx.fillStyle = frame;
       ctx.beginPath();
       ctx.roundRect(x - 4, y - 5, w + 8, h + 7, 8);
       ctx.fill();
-      ctx.fillStyle = '#b4cfdc';
+      ctx.fillStyle = zone.id === 'door-quiz' ? '#cfe0f8' : '#b4cfdc';
       ctx.beginPath();
       ctx.roundRect(x, y, w, h, 5);
       ctx.fill();
-      ctx.fillStyle = '#f7fafc';
+      ctx.fillStyle = zone.id === 'door-quiz' ? '#eaf2ff' : '#f7fafc';
       ctx.fillRect(x + 7, y + 6, w - 14, h - 6);
-      ctx.fillStyle = '#826018';
+      ctx.fillStyle = knob;
       ctx.beginPath();
       ctx.arc(x + w - 14, y + h / 2, 2.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.font = '700 11px Inter, ui-sans-serif, system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#172b45';
+      ctx.fillStyle = zone.id === 'door-quiz' ? '#3375cb' : '#172b45';
       ctx.fillText(label.toUpperCase(), x + w / 2, y - 9);
       ctx.restore();
     }

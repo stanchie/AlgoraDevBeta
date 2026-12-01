@@ -19,16 +19,28 @@ export async function request<T>(method: string, url: string, body?: unknown): P
 }
 
 export const login = (username: string, password: string): Promise<User> => request('POST', '/api/login', { username, password });
+export const loginWithEmail = (email: string, password: string): Promise<User> => request('POST', '/api/login', { email, password });
+export const registerAccount = (email: string, password: string, displayName: string, avatarId: string): Promise<User> =>
+  request('POST', '/api/register', { email, password, displayName, avatarId });
 export const logout = (): Promise<{ message: string }> => request('POST', '/api/logout');
 export const getMe = (): Promise<User> => request('GET', '/api/me');
+export const updateAvatar = (avatarId: string): Promise<User> => request('PATCH', '/api/me/avatar', { avatarId });
+export const updateProfile = (displayName: string, avatarId: string): Promise<User> =>
+  request('PATCH', '/api/me/profile', { displayName, avatarId });
 export const getTopics = (): Promise<Topic[]> => request('GET', '/api/topics');
 export const getLessons = (topicId: number): Promise<Lesson[]> => request('GET', `/api/topics/${topicId}/lessons`);
 export const getQuestions = (topicId: number): Promise<QuizQuestion[]> => request('GET', `/api/topics/${topicId}/questions`); // CHANGED: QuizQuestion[]
 export const getMixedQuestions = (): Promise<QuizQuestion[]> => request('GET', '/api/quiz/mixed/questions'); // NEW
 export const submitQuiz = (body: SubmitRequest): Promise<SubmitResponse> => request('POST', '/api/quiz/submit', body);
-export type MyQuiz = { id: number; title: string; questionCount: number };
+export type MyQuiz = { id: number; title: string; questionCount: number; joinCode?: string | null };
 export type MyQuizQuestionSet = { quiz: Pick<MyQuiz, 'id' | 'title'>; questions: AdminQuestion[] };
 export type MyQuestionDraft = Pick<AdminQuestion, 'text' | 'options' | 'answerIndex' | 'explanation'>;
+export type ShareResponse = { quizId: number; joinCode: string };
+export type JoinQuizResponse = {
+  quiz: { id: number; title: string; joinCode: string };
+  questions: QuizQuestion[];
+  pointsEnabled: boolean;
+};
 export const getMyQuizzes = (): Promise<MyQuiz[]> => request('GET', '/api/my/quizzes');
 export const createMyQuiz = (title: string): Promise<MyQuiz> => request('POST', '/api/my/quizzes', { title });
 export const renameMyQuiz = (id: number, title: string): Promise<Pick<MyQuiz, 'id' | 'title'>> =>
@@ -42,6 +54,12 @@ export const updateMyQuestion = (id: number, body: MyQuestionDraft): Promise<Adm
   request('PUT', `/api/my/questions/${id}`, body);
 export const deleteMyQuestion = (id: number): Promise<{ message: string }> =>
   request('DELETE', `/api/my/questions/${id}`);
+export const shareMyQuiz = (id: number): Promise<ShareResponse> =>
+  request('POST', `/api/my/quizzes/${id}/share`);
+export const unshareMyQuiz = (id: number): Promise<{ message: string }> =>
+  request('DELETE', `/api/my/quizzes/${id}/share`);
+export const joinQuizByCode = (code: string): Promise<JoinQuizResponse> =>
+  request('GET', `/api/quiz/join/${encodeURIComponent(code)}`);
 export const getItems = (): Promise<Item[]> => request('GET', '/api/canteen/items');
 export const buyItem = (itemId: number): Promise<BuyResponse> => request('POST', '/api/canteen/buy', { itemId });
 export const getPoints = (): Promise<{ points: number }> => request('GET', '/api/points');

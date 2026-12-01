@@ -110,7 +110,8 @@ export function openLessons(): void {
 }
 
 export function startQuiz(): void {
-  // Blackboard is now a full-page quiz experience instead of a shared modal.
+  // Integration edit: the real Blackboard quiz lives in ../ui/quiz (Fhil's feature file).
+  // It draws into the shared modal itself, so nothing else here needs to change.
   openQuiz();
 }
 
@@ -123,7 +124,8 @@ export function goToCanteen(): void {
 
 export function updateHud(points: number): void {
   const score = document.querySelector<HTMLElement>('[data-points]');
-  if (score) score.textContent = `Points: ${points}`;
+  const value = state?.isGuest ? 'Guest' : `Points: ${points}`;
+  if (score) score.textContent = value;
   const gameScore = document.querySelector<HTMLElement>('#game-points');
-  if (gameScore) gameScore.textContent = `Points: ${points}`;
+  if (gameScore) gameScore.textContent = value;
 }

@@ -2,16 +2,10 @@ import type { GameState } from './types';
 import type { Rect, RoomConfig, Scene, OnSit, OnStand, InteractZone, SeatZone } from '../types';
 import { getMovement } from './input';
 import { playFootstep, playSit, playStand } from './sound';
+import { drawAvatar } from './avatar';
 const W = 960, H = 540, SIZE = { w: 60, h: 95 };
 const assetCache = new Map<string, HTMLImageElement>();
 const imageFor = (file: string): HTMLImageElement => { let image = assetCache.get(file); if (!image) { image = new Image(); image.src = `${import.meta.env.BASE_URL}assets/${file}`; assetCache.set(file, image); } return image; };
-const PLAYER_SPRITES: Record<Facing, string> = {
-    down: 'player/player_front.png',
-    up: 'player/player_back.png',
-    right: 'player/player_side.png',
-    left: 'player/player_side.png',
-};
-const readyImage = (file: string): HTMLImageElement | null => { const im = imageFor(file); return im.complete && im.naturalWidth > 0 ? im : null; };
 export function toWorld(clientX: number, clientY: number, canvas: HTMLCanvasElement): { x: number; y: number } { const rect = canvas.getBoundingClientRect(); const scale = Math.min(rect.width / W, rect.height / H); return { x: (clientX - rect.left) / scale, y: (clientY - rect.top) / scale }; }
 const hit = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 export type Facing = 'left' | 'right' | 'up' | 'down';
@@ -73,25 +67,7 @@ export class WalkableScene implements Scene {
  }
  protected drawUnderPlayer(_ctx:CanvasRenderingContext2D):void {}
  private drawPlayer(ctx:CanvasRenderingContext2D):void {
-  const stepPhase=this.moving?Math.floor(this.walkTime*9)%4:0;
-  const downSprite=this.facing==='down'&&this.moving&&stepPhase%2===1?readyImage('player/player_walk.png'):null;
-  const sprite=downSprite??readyImage(PLAYER_SPRITES[this.facing])??readyImage(PLAYER_SPRITES.down)??readyImage('player.svg');
-  ctx.imageSmoothingEnabled=true;
-  const bob=this.moving?Math.sin(this.walkTime*Math.PI*18)*2.5:0;
-  const tilt=this.moving?Math.sin(this.walkTime*Math.PI*18)*0.04:0;
-  const seatScale=this.seated?0.85:1;
-  const seatOffsetY=this.seated?8:0;
-  ctx.save();
-  ctx.translate(this.player.x+SIZE.w/2,this.player.y+SIZE.h+bob+seatOffsetY);
-  ctx.scale(seatScale,seatScale);
-  ctx.rotate(tilt);
-  if(this.facing==='left'||(downSprite&&stepPhase===3))ctx.scale(-1,1);
-  if(sprite){
-   const fit=Math.min(SIZE.w/sprite.naturalWidth,SIZE.h/sprite.naturalHeight);
-   const drawW=sprite.naturalWidth*fit, drawH=sprite.naturalHeight*fit;
-   ctx.drawImage(sprite,-drawW/2,-drawH,drawW,drawH);
-  }else {ctx.fillStyle='#3375cb';ctx.fillRect(-SIZE.w/2,-SIZE.h,SIZE.w,SIZE.h);}
-  ctx.restore();
+  drawAvatar(ctx,this.state.avatarId,this.facing,this.player.x,this.player.y,SIZE.w,SIZE.h,{moving:this.moving,time:this.walkTime,seated:Boolean(this.seated)});
  }
  private nearestSeat():SeatZone|null { let best:SeatZone|null=null,d=Infinity;const body={...this.player,...SIZE};for(const s of this.config.seats??[]){const gapX=Math.max(0,s.x-(body.x+body.w),body.x-(s.x+s.w)),gapY=Math.max(0,s.y-(body.y+body.h),body.y-(s.y+s.h)),n=Math.hypot(gapX,gapY);if((hit(body,s)||n<=36)&&n<d){best=s;d=n;}}return best; }
  private nearest():InteractZone|null { let best:InteractZone|null=null,d=Infinity;for(const z of this.config.zones){const body={...this.player,...SIZE};const gapX=Math.max(0,z.x-(body.x+body.w),body.x-(z.x+z.w)),gapY=Math.max(0,z.y-(body.y+body.h),body.y-(z.y+z.h)),n=Math.hypot(gapX,gapY);if((hit(body,z)||n<=28)&&n<d){best=z;d=n;}}return best; }

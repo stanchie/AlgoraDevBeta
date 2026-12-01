@@ -10,7 +10,6 @@ def todo():
     return jsonify(success=False, message='TODO'), 501
 
 @bp.get('/api/topics')
-@login_required
 def topics():
     """Topics this caller may see: the official ones, plus any private quiz they own.
 
@@ -18,13 +17,22 @@ def topics():
     quizzes, never someone else's.
     """
     db = get_db()
-    rows = db.execute(
+    user_id = session.get('user_id')
+    if user_id is None:
+        rows = db.execute(
+            '''SELECT t.id, t.slug, t.title, t.description, t.owner_id, t.is_public,
+                      (SELECT COUNT(*) FROM lessons l WHERE l.topic_id = t.id) AS lesson_count
+               FROM topics t WHERE t.owner_id IS NULL AND t.is_public = 1
+               ORDER BY t.order_no, t.id'''
+        ).fetchall()
+    else:
+        rows = db.execute(
         '''SELECT t.id, t.slug, t.title, t.description, t.owner_id, t.is_public,
                   (SELECT COUNT(*) FROM lessons l WHERE l.topic_id = t.id) AS lesson_count
            FROM topics t WHERE t.owner_id IS NULL OR t.owner_id = ?
            ORDER BY t.order_no, t.id''',
-        (session['user_id'],),
-    ).fetchall()
+            (user_id,),
+        ).fetchall()
     return jsonify(success=True, data=[
         {
             'id': r['id'],

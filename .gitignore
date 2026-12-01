@@ -1,0 +1,12 @@
+node_modules/
+venv/
+.venv/
+backend/game.db
+__pycache__/
+*.py[cod]
+.env
+frontend/dist/
+static/dist/
+.DS_Store
+frontend/public/data/
+frontend/tsconfig.tsbuildinfo

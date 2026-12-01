@@ -1,5 +1,6 @@
 import type { RoomConfig, Rect, SeatZone } from '../../types';
 import { openTopicBySlug } from '../../ui/bookshelf';
+import { startQuiz } from '../ui';
 import { LIBRARY_DATA } from '../../data/libraryData';
 import { SHELF_ORDER, SHORT_TITLES } from '../../data/topicMeta';
 
@@ -43,6 +44,7 @@ export const libraryRoom: RoomConfig = {
   zones: [
     ...shelves.map(({ id, slug, title, ...rect }) => ({ ...rect, h: rect.h + 30, id, label: title, debugLabel: slug, onInteract: () => openTopicBySlug(slug) })),
     { id: 'door-classroom', label: 'Classroom', x: 48, y: 444, w: 72, h: 80, onInteract: () => window.dispatchEvent(new Event('go-home')) },
+    { id: 'door-quiz', label: 'Quiz', x: 444, y: 444, w: 72, h: 80, onInteract: startQuiz },
     { id: 'door-canteen', label: 'Canteen', x: 840, y: 444, w: 72, h: 80, onInteract: () => window.dispatchEvent(new Event('go-canteen')) },
   ],
   seats: seatRects,

@@ -22,6 +22,9 @@ export type GameState = {
   points: number;
   modalOpen: boolean;
   seated: boolean;
+  displayName: string;
+  avatarId: import('./avatar').AvatarId;
+  isGuest: boolean;
 };
 
 export type Role = 'student' | 'admin';
