@@ -87,6 +87,7 @@ export function startQuiz(options: QuizOptions = {}): void {
   let questions: QuizQuestion[] = [];
   let answers: Array<number | null> = [];
   let graded = new Map<number, Graded>();
+  const skipped = new Set<number>();
   let index = 0;
   let selected: number | null = null;
   let startedAt = 0;
@@ -96,6 +97,8 @@ export function startQuiz(options: QuizOptions = {}): void {
   let root: HTMLElement | null = null;
   let totalPoints = 0;
   let pendingQuestionTemplate: MyQuestionDraft | null = null;
+  let roundId = 0;
+  let roundActive = false;
 
   const oldHash = window.location.hash;
   if (window.location.hash !== '#quiz') {
@@ -117,6 +120,45 @@ export function startQuiz(options: QuizOptions = {}): void {
     if (window.location.hash === '#quiz') {
       history.replaceState({}, '', `${window.location.pathname}${window.location.search}${oldHash === '#quiz' ? '' : oldHash}`);
     }
+  }
+
+  function exitQuiz(): void {
+    if (!roundActive) {
+      close();
+      return;
+    }
+
+    const dialog = h('dialog', 'quiz-exit-dialog');
+    const keepPlaying = button('Keep playing', 'quiz-secondary-button', () => dialog.close());
+    const confirmExit = button('Exit quiz', 'quiz-primary-button', () => {
+      dialog.close();
+      roundId += 1;
+      roundActive = false;
+      window.clearInterval(ticker);
+      clock = null;
+      source = null;
+      questions = [];
+      answers = [];
+      graded = new Map();
+      skipped.clear();
+      index = 0;
+      selected = null;
+      void showTopics();
+    });
+    dialog.setAttribute('aria-labelledby', 'quiz-exit-title');
+    dialog.append(
+      h('p', 'quiz-kicker', 'LEAVE QUIZ'),
+      h('h2', 'quiz-exit-title', 'Are you sure you want to exit?'),
+      h('p', 'quiz-exit-message', 'You’ll return to the quiz picker.'),
+      h('div', 'quiz-exit-actions', keepPlaying, confirmExit),
+    );
+    dialog.addEventListener('close', () => {
+      root?.querySelector<HTMLButtonElement>('.quiz-close')?.focus({ preventScroll: true });
+    });
+    root?.append(dialog);
+    if (!dialog.isConnected) return;
+    dialog.showModal();
+    keepPlaying.focus({ preventScroll: true });
   }
 
   root = h('main', `quiz-page quiz-theme-${style}`);
@@ -167,7 +209,7 @@ export function startQuiz(options: QuizOptions = {}): void {
     closeButton.type = 'button';
     closeButton.setAttribute('aria-label', 'Exit quiz');
     closeButton.title = 'Exit quiz';
-    closeButton.addEventListener('click', close);
+    closeButton.addEventListener('click', exitQuiz);
 
     const top = h('div', 'quiz-topbar',
       h('div', 'quiz-brand',
@@ -263,13 +305,20 @@ export function startQuiz(options: QuizOptions = {}): void {
         const code = joinCodeInput.value.trim().toUpperCase();
         if (!/^[A-Z0-9]{6}$/.test(code)) { joinError.textContent = 'Enter a 6-character code.'; return; }
         joinButton.disabled = true;
+        const joiningRoundId = ++roundId;
         try {
           const joined = await joinQuizByCode(code);
+          if (joiningRoundId !== roundId || !root?.isConnected) return;
           source = { kind: 'invited', joinCode: code, title: joined.quiz.title };
           questions = joined.questions;
           if (!questions.length) { joinError.textContent = 'This shared quiz has no questions yet.'; joinButton.disabled = false; return; }
-          answers = questions.map(() => null); graded = new Map(); index = 0; selected = null; startClock(); showQuestion();
-        } catch (err) { joinError.textContent = messageOf(err); joinButton.disabled = false; }
+          answers = questions.map(() => null); graded = new Map(); skipped.clear(); index = 0; selected = null;
+          roundActive = true;
+          startClock(); showQuestion();
+        } catch (err) {
+          if (joiningRoundId !== roundId) return;
+          joinError.textContent = messageOf(err); joinButton.disabled = false;
+        }
       });
 
       const savedHeading = h('div', 'quiz-saved-heading',
@@ -606,14 +655,17 @@ export function startQuiz(options: QuizOptions = {}): void {
   }
 
   async function begin(nextSource: Source): Promise<void> {
+    const thisRoundId = ++roundId;
+    roundActive = false;
     source = nextSource;
     render(header(nextSource.kind === 'mixed' ? 'Mixed review' : nextSource.kind === 'invited' ? nextSource.title : nextSource.topic.title), h('div', 'quiz-loading', h('span', 'quiz-loader'), h('p', '', 'Shuffling your question cards…')));
     try {
       questions = nextSource.kind === 'mixed'
         ? await getMixedQuestions()
         : nextSource.kind === 'invited' ? [] : await getQuestions(nextSource.topic.id);
-      if (!root?.isConnected) return;
+      if (thisRoundId !== roundId || !root?.isConnected) return;
       if (questions.length === 0) {
+        source = null;
         render(header('No questions yet'),
           h('section', 'quiz-empty',
             h('p', 'quiz-kicker', 'CLASSROOM NOTE'),
@@ -624,11 +676,15 @@ export function startQuiz(options: QuizOptions = {}): void {
       }
       answers = questions.map(() => null);
       graded = new Map();
+      skipped.clear();
       index = 0;
       selected = null;
+      roundActive = true;
       startClock();
       showQuestion();
     } catch (err) {
+      if (thisRoundId !== roundId || !root?.isConnected) return;
+      source = null;
       render(header('Quiz'), showError(err, () => { void begin(nextSource); }));
     }
   }
@@ -644,6 +700,7 @@ export function startQuiz(options: QuizOptions = {}): void {
       const dot = h('button', [
         'quiz-progress-dot',
         answers[dotIndex] !== null ? 'is-answered' : '',
+        skipped.has(item.id) ? 'is-skipped' : '',
         dotIndex === index ? 'is-current' : '',
         graded.get(item.id)?.correct ? 'is-correct' : '',
         graded.get(item.id) && !graded.get(item.id)?.correct ? 'is-wrong' : '',
@@ -683,6 +740,7 @@ export function startQuiz(options: QuizOptions = {}): void {
         if (existingResult) return;
         selected = optionIndex;
         answers[index] = optionIndex;
+        skipped.delete(question.id);
         optionButtons.forEach((node, nodeIndex) => node.classList.toggle('is-selected', nodeIndex === optionIndex));
         check.disabled = false;
       });
@@ -710,11 +768,25 @@ export function startQuiz(options: QuizOptions = {}): void {
       });
     check.disabled = selected === null;
 
-    const nav = h('div', 'quiz-question-nav',
+    const navItems: Node[] = [
       index > 0
         ? button('← Previous', 'quiz-secondary-button', () => { index -= 1; showQuestion(); })
         : h('span', ''),
-      check);
+    ];
+    if (!existingResult) {
+      navItems.push(button('Skip question', 'quiz-secondary-button', () => {
+        answers[index] = null;
+        selected = null;
+        skipped.add(question.id);
+        if (index === questions.length - 1) showResults();
+        else {
+          index += 1;
+          showQuestion();
+        }
+      }));
+    }
+    navItems.push(check);
+    const nav = h('div', 'quiz-question-nav', ...navItems);
 
     const feedback = existingResult
       ? h('aside', `quiz-feedback ${existingResult.correct ? 'is-correct' : 'is-wrong'}`,
@@ -760,6 +832,7 @@ export function startQuiz(options: QuizOptions = {}): void {
 
   async function checkAnswer(question: QuizQuestion): Promise<void> {
     if (selected === null || !source) return;
+    const thisRoundId = roundId;
     const selectedIndex = selected;
     const body: SubmitRequest = {
       ...(source.kind === 'mixed' ? { mixed: true } : source.kind === 'invited' ? { joinCode: source.joinCode } : { topicId: source.topic.id }),
@@ -767,6 +840,7 @@ export function startQuiz(options: QuizOptions = {}): void {
     };
     try {
       const result = await submitQuiz(body);
+      if (thisRoundId !== roundId || !roundActive || !root?.isConnected) return;
       const resultForQuestion = result.results[0];
       if (!resultForQuestion) throw new Error('The answer could not be graded.');
       graded.set(question.id, {
@@ -776,6 +850,7 @@ export function startQuiz(options: QuizOptions = {}): void {
         pointsAwarded: resultForQuestion.pointsAwarded,
         pointsEnabled: result.pointsEnabled,
       });
+      skipped.delete(question.id);
       answers[index] = selectedIndex;
       totalPoints = result.totalPoints;
       if (result.pointsEnabled) {
@@ -786,6 +861,7 @@ export function startQuiz(options: QuizOptions = {}): void {
       else playError();
       showQuestion();
     } catch (err) {
+      if (thisRoundId !== roundId || !roundActive || !root?.isConnected) return;
       playError();
       const existing = root?.querySelector('.quiz-question-card');
       if (existing) {
@@ -800,6 +876,7 @@ export function startQuiz(options: QuizOptions = {}): void {
   }
 
   function showResults(): void {
+    roundActive = false;
     finishedMs = Date.now() - startedAt;
     window.clearInterval(ticker);
     const correctCount = [...graded.values()].filter((result) => result.correct).length;
@@ -810,7 +887,16 @@ export function startQuiz(options: QuizOptions = {}): void {
     const review = h('div', 'quiz-review-list');
     questions.forEach((question, questionIndex) => {
       const result = graded.get(question.id);
-      if (!result) return;
+      if (!result) {
+        if (skipped.has(question.id)) {
+          review.append(h('article', 'quiz-review-card is-skipped',
+            h('div', 'quiz-review-status', '↷'),
+            h('div', 'quiz-review-copy',
+              h('p', 'quiz-review-question', `${questionIndex + 1}. ${question.text}`),
+              h('p', 'quiz-review-answer', 'Skipped · no answer submitted.'))));
+        }
+        return;
+      }
       const mine = answers[questionIndex];
       const card = h('article', `quiz-review-card ${result.correct ? 'is-correct' : 'is-wrong'}`,
         h('div', 'quiz-review-status', result.correct ? '✓' : '×'),
